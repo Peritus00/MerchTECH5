@@ -204,11 +204,34 @@ async function logActivity(db, userId, actionType, resourceType, resourceId, met
   }
 }
 
+// Paths that are never worth logging — high-frequency read-only or infrastructure endpoints
+// that would keep Neon awake 24/7 without producing useful audit data.
+const SKIP_LOG_PATHS = [
+  '/api/health',       // covers /api/health, /api/health/liveness, /api/health/playback
+  '/api/analytics',    // read-only analytics fetches
+  '/api/dashboard',    // read-only dashboard loads
+];
+
+function shouldSkipLogging(req) {
+  // Never log GET requests — they are read-only and represent the vast majority of
+  // traffic (page loads, media streams, QR redirects, bot crawls).  Logging every
+  // GET was the main reason Neon never autosuspended: each request fired an INSERT
+  // regardless of whether a human triggered it.
+  if (req.method === 'GET' || req.method === 'HEAD' || req.method === 'OPTIONS') return true;
+
+  // Also skip specific high-frequency POST/non-GET paths that are infrastructure noise.
+  const path = (req.originalUrl || req.url || '').split('?')[0];
+  return SKIP_LOG_PATHS.some(prefix => path.startsWith(prefix));
+}
+
 // Middleware factory function
 function createActivityLogger(dbInstance) {
   const db = dbInstance;
 
   return async (req, res, next) => {
+    // Skip entirely for read-only and infrastructure requests.
+    if (shouldSkipLogging(req)) return next();
+
     // Store original end function
     const originalEnd = res.end;
     const originalJson = res.json;
